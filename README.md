@@ -63,4 +63,6 @@ Hardcoded input path: server.log is currently hardcoded in analyzer.py.
 
 
 [View full generated report](./report.md)
-![Demo Output](demo1.png, demo1.png, demo1.png)
+![Demo Output](demo1.png)
+![Demo Output](demo2.png)
+![Demo Output](demo3.png)
