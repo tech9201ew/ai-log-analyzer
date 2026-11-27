@@ -1,65 +1,82 @@
 ## Server Log Troubleshooting Report
 
-**Log Window:** `2026-10-01 08:12:05` – `2026-10-01 15:12:00`  
-**Overall Status:** **Degraded / Action Required** (2 `FATAL` incidents auto-recovered, active security, capacity, and application issues remaining)
+**Log Window:** `2026-10-01 08:12:05` – `2026-10-01 15:12:00`
 
 ---
 
-### 1. Critical Incidents (`FATAL`)
+### 1. Critical Incidents (Immediate Action Required)
 
 #### A. Database Connection Pool Exhaustion (`DB-503`)
-* **Timestamps:** `10:24:12` – `10:25:08`
-* **Log Events:**
-  * `10:02:55` – Slow query detected (`1420ms`) on table `transactions` (potential contributing factor).
-  * `10:24:12` – `FATAL: Database connection timeout. ErrorCode: DB-503.`
-  * `10:24:15` – Downstream impact: `payment-gateway` unreachable due to upstream DB failure.
-  * `10:25:08` – Automatic database reconnection succeeded on attempt 1/3.
-* **Actionable Steps (per Official Runbook for `DB-503`):**
-  1. **Immediately restart node `replica-db-02`.**
-  2. **Verify `max_connections` configuration** on the database cluster and align application connection pool sizing.
-  3. Optimize/index queries on table `transactions` to eliminate `1420ms` slow queries that hold connections open.
+* **Log Entries:**
+  * `10:24:12` — `FATAL: Database connection timeout. ErrorCode: DB-503.`
+  * `10:24:15` — `ERROR: Service 'payment-gateway' unreachable due to upstream DB failure.`
+  * `10:25:00` – `10:25:08` — Auto-reconnection succeeded on attempt 1/3.
+* **Related Indicator:**
+  * `10:02:55` — `WARN: Slow query detected (1420ms) on table 'transactions'.` (Long-running queries can hold connections and accelerate pool exhaustion.)
+* **Official Runbook Action (`DB-503`):**
+  1. **Immediately restart node `replica-db-02`** to clear stale/exhausted connections.
+  2. **Verify `max_connections` configuration** on the database cluster and align application connection pool limits accordingly.
+  3. Investigate and optimize the slow query on `transactions` (`1420ms`) to prevent future connection starvation.
 
 #### B. JVM Heap Exhaustion on `worker-node-2`
-* **Timestamps:** `09:05:19` / `14:05:27` – `14:06:12`
-* **Log Events:**
-  * `09:05:19` – High memory warning (`82%` of 16GB allocated).
-  * `14:05:27` – `FATAL: OutOfMemoryError: Java heap space exhausted in worker-node-2.`
-  * `14:05:30` – `14:06:12` – Watchdog automatically restarted `worker-node-2`; node is back online.
-* **Actionable Steps:**
-  1. Capture and analyze heap dumps (or enable `-XX:+HeapDumpOnOutOfMemoryError` if not already enabled) to check for memory leaks.
-  2. Review JVM `-Xms`/`-Xmx` sizing against the 16GB host memory and inspect workload distribution across the 4 worker nodes.
+* **Log Entries:**
+  * `09:05:19` — `WARN: High memory usage detected (82% of 16GB allocated).`
+  * `14:05:27` — `FATAL: OutOfMemoryError: Java heap space exhausted in worker-node-2.`
+  * `14:05:30` – `14:06:12` — Watchdog automatically restarted `worker-node-2`; node is back online.
+* **Action Items:**
+  1. Capture and analyze heap dumps / GC logs from `worker-node-2` to identify memory leaks or unexpectedly large allocations.
+  2. Review JVM `-Xmx` / heap sizing relative to the 16GB host limit and traffic volume.
+  3. Check whether other worker nodes are trending toward high memory utilization.
 
 ---
 
-### 2. High-Priority Infrastructure & Security Issues
+### 2. High Priority (Security & Service Stability)
 
-| Category | Timestamp | Finding | Actionable Remediation |
-| :--- | :--- | :--- | :--- |
-| **Security / Auth** | `10:23:45` – `10:23:51` | Multiple failed logins for `user_id=8923` from IP `203.0.113.77`. | Check for brute-force activity; temporarily rate-limit/block `203.0.113.77` if unauthorized and verify account lockout/MFA status for `user_id=8923`. |
-| **SSL Certificate** | `13:02:18` | SSL certificate for `api.example.com` expires in **12 days**. | Renew and deploy the SSL certificate immediately; verify why automated renewal has not triggered. |
-| **Disk Capacity** | `11:04:39` | `/var/log` reached **88% capacity**. | Audit `/var/log` for oversized files, verify `logrotate` configuration, and archive/purge old logs to prevent disk exhaustion. |
-| **Cache Latency** | `14:50:16` | Timeout (`2000ms`) waiting for Redis cache cluster. | Inspect Redis cluster CPU, memory/evictions, slowlog, and network latency between app nodes and Redis. |
+#### A. Repeated Authentication Failures (Potential Brute-Force)
+* **Log Entries:**
+  * `10:23:45` – `10:23:51` — Multiple failed login attempts for `user_id=8923` from IP `203.0.113.77`.
+* **Action Items:**
+  1. Check WAF/rate-limiting rules and temporarily block or throttle `203.0.113.77` if malicious activity continues.
+  2. Verify whether `user_id=8923` was compromised or locked out, and review subsequent audit logs for that account.
 
----
+#### B. Application Bug: `NullPointerException` in `InventoryService`
+* **Log Entry:**
+  * `12:10:33` — `ERROR: NullPointerException in InventoryService.java:142 while processing sku=A902.`
+* **Action Items:**
+  1. Inspect `InventoryService.java` around line 142 and add null checks / defensive handling.
+  2. Inspect database/catalog records for `sku=A902` for missing or malformed fields.
 
-### 3. Application & API Errors
-
-* **Unhandled Exception in `InventoryService` (`12:10:33`):**
-  * **Log:** `NullPointerException in InventoryService.java:142 while processing sku=A902.`
-  * **Action:** Inspect `InventoryService.java:142` for missing null checks and verify the database record/attributes for `sku=A902`.
-* **External API Rate Limiting (`11:19:22`):**
-  * **Log:** `External API rate limit exceeded (HTTP 429) for endpoint /v2/shipping.`
-  * **Action:** Implement exponential backoff/retry or request throttling/queueing for `/v2/shipping`, and review rate limits with the external provider.
-* **Deprecated Endpoint Usage (`14:28:41`):**
-  * **Log:** `/api/v1/legacy-auth` called by `client_id=app_ios_2.1`.
-  * **Action:** Notify mobile team / enforce client upgrade off `app_ios_2.1` prior to sunsetting `/api/v1/legacy-auth`.
-* **Client Input Errors (`09:45:12`, `13:18:59`):**
-  * `POST /api/v1/orders` failed JSON parsing; one file upload (`54MB`) exceeded the `50MB` limit.
-  * **Action:** Confirm these are returning clean `4xx` responses to clients and monitor if order parsing errors indicate a broken client integration.
+#### C. Redis Cache Cluster Timeout
+* **Log Entry:**
+  * `14:50:16` — `ERROR: Timeout waiting for response from Redis cache cluster (2000ms).`
+* **Action Items:**
+  1. Check Redis cluster CPU, memory, latency metrics, and network health around `14:50`.
+  2. Note that session token cache keys (`session_tokens_*`) were cleared at `11:45:01`; verify no cache stampede or hot-key issue is overloading Redis.
 
 ---
 
-### Recommended Execution Order
-1. **Immediate:** Execute `DB-503` runbook (restart `replica-db-02` and verify `max_connections`).
-2. **Today:** Renew `api.example.com` SSL certificate; free space / fix rotation on `/var/log`; review security logs for `203.0.113.77`.
-3. **Short-term Engineering:** Patch `InventoryService.java:142` (`sku=A902`), investigate `worker-node-2` heap usage, tune `transactions` query, and diagnose Redis `2000ms` timeouts.
+### 3. Medium Priority (External Integrations & Client Errors)
+
+#### A. External Shipping API Rate Limiting (`HTTP 429`)
+* **Log Entry:**
+  * `11:19:22` — `ERROR: External API rate limit exceeded (HTTP 429) for endpoint /v2/shipping.`
+* **Action Items:**
+  1. Implement or verify exponential backoff with jitter and request queuing/throttling for `/v2/shipping` calls.
+  2. Review quota limits with the shipping provider.
+
+#### B. Request Validation Failures
+* **Log Entries:**
+  * `09:45:12` — `ERROR: Failed to parse JSON payload on POST /api/v1/orders.`
+  * `13:18:59` — `ERROR: File upload rejected: file size 54MB exceeds 50MB limit.`
+* **Action Items:**
+  1. Confirm both return clean `4xx` responses (`400`/`413`) to clients and check if a specific client integration is sending malformed JSON to `/api/v1/orders`.
+
+---
+
+### 4. Preventive Maintenance & Warnings
+
+| Timestamp | Warning | Action Item |
+| :--- | :--- | :--- |
+| `11:04:39` | `/var/log` disk usage at **88%** | Rotate/compress or archive old logs immediately; verify `logrotate` policies and disk alerts. |
+| `13:02:18` | SSL cert for `api.example.com` expires in **12 days** | Renew and deploy the certificate now; verify automated renewal (e.g., ACME/Certbot) is functioning. |
+| `14:28:41` | Deprecated `/api/v1/legacy-auth` called by `app_ios_2.1` | Notify mobile/client owners to migrate `app_ios_2.1` off the deprecated auth endpoint before sunsetting. |

@@ -60,3 +60,7 @@ See report.md for the full generated output.
 
 Mock knowledge base: query_internal_knowledge_base currently reads from a hardcoded Python dictionary.
 Hardcoded input path: server.log is currently hardcoded in analyzer.py.
+
+
+[View full generated report](./report.md)
+![Demo Output](demo.png)
