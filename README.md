@@ -1,4 +1,4 @@
-# ai-log-analyzer
+# Ai-log-analyzer
 
 A lightweight Python CLI tool that reads server logs and generates structured troubleshooting reports using the Gemini API.
 
